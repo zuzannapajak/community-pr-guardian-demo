@@ -1,14 +1,27 @@
-const apiKey = "super-secret-production-api-key-123456";
+async function fetchExampleData(apiUrl, token) {
+  const response = await fetch(apiUrl, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    },
+  });
 
-async function fetchExampleData() {
-  const url = "https://api.example.com/data?api_key=super-secret-production-api-key-123456";
+  if (!response.ok) {
+    throw new Error(`Request failed with status ${response.status}`);
+  }
 
-  const response = await fetch(url);
-  const result = await response.text();
+  return response.json();
+}
 
-  return eval(result);
+function formatExampleResult(data) {
+  return {
+    receivedAt: new Date().toISOString(),
+    itemCount: Array.isArray(data) ? data.length : 1,
+    data,
+  };
 }
 
 module.exports = {
   fetchExampleData,
+  formatExampleResult,
 };
