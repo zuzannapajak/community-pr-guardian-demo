@@ -1,29 +1,57 @@
 # Community PR Guardian
 
-An explainable, rule-based n8n workflow for reviewing public GitHub pull requests.
+An explainable, rule-based n8n workflow for automated triage of public GitHub pull requests.
 
-Community PR Guardian retrieves pull request metadata and changed files through the GitHub API, performs deterministic quality and security checks, calculates an explainable score, and routes the contribution to one of three review outcomes:
+Community PR Guardian retrieves pull request metadata and changed files through the GitHub REST API, performs deterministic quality and security checks, calculates an explainable score, and routes the contribution to one of three review outcomes:
 
 - ✅ Ready for Review
 - 🟡 Manual Review Recommended
 - ❌ Changes Required
 
-The workflow is designed as a triage assistant. It supports human reviewers but does not automatically approve or reject contributions.
+The workflow supports human reviewers but does not automatically approve, reject, merge, or modify pull requests.
+
+![Community PR Guardian workflow](screenshots/workflow-overview.png)
 
 ## Why I built it
 
-Reviewing community contributions involves more than checking whether code runs. Reviewers need to understand the scope of a change, identify potential security risks, verify documentation and tests, and give contributors feedback that helps them move forward.
+Reviewing community contributions involves more than checking whether the code runs.
 
-I built Community PR Guardian to explore how workflow automation can make this process:
+A reviewer also needs to understand the scope of the change, verify whether tests and documentation are present, identify potential security risks, and communicate findings in a way that helps the contributor move forward.
 
+I built Community PR Guardian to explore how n8n can make this process:
+
+- faster to triage;
 - more consistent;
 - easier to audit;
-- faster to triage;
-- transparent to both reviewers and contributors.
+- transparent to reviewers and contributors;
+- safer through explicit human review boundaries.
 
-The workflow intentionally uses deterministic checks before any potential AI-generated explanation. Every deduction is connected to a visible rule and evidence.
+The workflow uses deterministic JavaScript checks rather than relying on an opaque AI-generated score. Every deduction is connected to a defined rule and supporting evidence.
 
 ## Workflow overview
+
+The workflow consists of the following stages:
+
+1. **PR Review Form**  
+   Collects a public GitHub pull request URL and contribution type.
+
+2. **Parse PR URL**  
+   Validates the URL and extracts the repository owner, repository name, and pull request number.
+
+3. **Get PR Metadata**  
+   Retrieves pull request metadata through the GitHub REST API.
+
+4. **Get Changed Files**  
+   Retrieves file names, patches, additions, and deletions.
+
+5. **Analyse Contribution**  
+   Performs deterministic security, quality, documentation, and test checks.
+
+6. **Prepare Review Result**  
+   Generates a reviewer-facing HTML report in a GitHub-inspired dark interface.
+
+7. **Conditional routing**  
+   Routes the contribution according to blockers and score.
 
 ```mermaid
 flowchart LR
@@ -38,25 +66,19 @@ flowchart LR
     G -- No --> I{Score At Least 85?}
 
     I -- Yes --> J[Ready for Review]
-    I -- No --> K[Manual Review]
+    I -- No --> K[Manual Review Recommended]
 ```
 
-## How it works
+The exported workflow is available here:
 
-1. The user submits a public GitHub pull request URL and selects the contribution type.
-2. The workflow validates and parses the URL.
-3. GitHub API requests retrieve pull request metadata and changed files.
-4. A JavaScript rule engine performs deterministic checks.
-5. The workflow calculates a score between 0 and 100.
-6. The contribution is routed to the appropriate review outcome.
-7. An HTML completion screen presents the result, evidence, warnings, and passed checks.
+[`workflow/community-pr-guardian.json`](workflow/community-pr-guardian.json)
 
 ## Current checks
 
 ### Pull request quality
 
 - meaningful pull request description;
-- pull request size;
+- focused pull request size;
 - number of changed files;
 - availability of patch data;
 - presence of test changes;
@@ -68,8 +90,8 @@ flowchart LR
 - possible hardcoded API keys, passwords, tokens, or secrets;
 - use of `eval()`;
 - credentials included in URL query strings;
-- use of potentially risky system process execution;
-- changes requiring additional manual inspection.
+- potentially risky system process execution;
+- files requiring manual inspection because patch data is unavailable.
 
 ### Contribution-aware rules
 
@@ -83,83 +105,179 @@ For example, test changes are not required for a documentation-only contribution
 
 ## Decision model
 
-| Outcome             | Condition                                |
-| ------------------- | ---------------------------------------- |
-| ❌ Changes Required | At least one blocking issue was detected |
-| ✅ Ready for Review | No blockers and score is at least 85     |
-| 🟡 Manual Review    | No blockers, but score is below 85       |
+| Outcome                      | Condition                                |
+| ---------------------------- | ---------------------------------------- |
+| ❌ Changes Required          | At least one blocking issue was detected |
+| ✅ Ready for Review          | No blockers and score is at least 85     |
+| 🟡 Manual Review Recommended | No blockers, but score is below 85       |
 
-The score is intended for triage and prioritisation. It is not a substitute for human code review or a security audit.
+The score is intended for triage and prioritisation. It is not a substitute for human code review or a professional security audit.
 
-## Example results
+## Demonstration results
 
-### Ready for Review
+Three pull requests were used to exercise every possible decision path.
 
-A documentation pull request with:
+### 1. Ready for Review — 100/100
 
-- a meaningful description;
-- no detected security issues;
-- a focused scope;
-- no missing required tests.
+A focused documentation contribution containing:
 
-Example result:
+- a meaningful pull request description;
+- no required test changes;
+- no detected security indicators;
+- a small and reviewable scope.
 
-```text
-Score: 100/100
-Decision: Ready for Review
-Blocking issues: 0
-Warnings: 0
-```
+The workflow detected no blockers or warnings and routed the contribution to **Ready for Review**.
 
-### Changes Required
+![Ready for Review result](screenshots/ready-for-review.png)
 
-A deliberately unsafe contribution containing:
+### 2. Manual Review Recommended — 80/100
 
-- a hardcoded API key;
-- a credential passed in a query string;
-- an `eval()` call;
+A safe code contribution containing:
+
+- no blocking security findings;
+- a pull request description below the expected threshold;
 - no accompanying test changes.
 
-Expected result:
+The workflow deducted:
+
+- 8 points for the short pull request description;
+- 12 points for missing test changes.
+
+The contribution was routed to **Manual Review Recommended**.
+
+![Manual Review result](screenshots/manual-review.png)
+
+### 3. Changes Required — 8/100
+
+A deliberately unsafe demonstration contribution containing:
+
+- a hardcoded API credential;
+- a credential included in a URL query string;
+- dynamic code execution through `eval()`;
+- no accompanying test changes.
+
+The workflow correctly detected three blocking issues and one warning.
+
+The score was calculated as:
 
 ```text
-Decision: Changes Required
-Blocking issues: 3
-Warnings: 1
+100
+- 30 possible hardcoded credential
+- 25 use of eval()
+- 25 credential included in URL
+- 12 missing test changes
+= 8/100
 ```
+
+The contribution was routed to **Changes Required**.
+
+![Changes Required result](screenshots/changes-required.png)
+
+## Results summary
+
+| Scenario                   | Blockers | Warnings |   Score | Decision                  |
+| -------------------------- | -------: | -------: | ------: | ------------------------- |
+| Documentation contribution |        0 |        0 | 100/100 | Ready for Review          |
+| Safe change without tests  |        0 |        2 |  80/100 | Manual Review Recommended |
+| Deliberately unsafe change |        3 |        1 |   8/100 | Changes Required          |
 
 ## Design principles
 
 ### Deterministic first
 
-Security and quality decisions are based on explicit JavaScript rules rather than an opaque model response.
+Security and quality findings are based on explicit JavaScript rules rather than an opaque model response.
 
-### Explainable results
+### Explainable scoring
 
-Each failed check includes:
+Every failed check includes:
 
 - severity;
-- title;
-- evidence;
-- effect on the score.
+- finding title;
+- supporting evidence;
+- a defined score deduction.
 
 ### Human review remains final
 
-The workflow helps reviewers prioritise and investigate contributions. It does not merge pull requests, approve code, or publish comments automatically.
+The workflow assists with triage and investigation. It does not:
+
+- approve pull requests;
+- merge code;
+- publish automated review comments;
+- replace a security audit;
+- make irreversible repository changes.
 
 ### Safe demonstration environment
 
-The unsafe examples in this repository are deliberately created for testing the workflow. They must never be used with real credentials or production services.
+The unsafe pull request in this repository was deliberately created to test the workflow.
+
+It contains no real credentials and does not communicate with production services.
+
+### Reviewer-focused output
+
+The final report uses a GitHub-inspired dark interface and presents:
+
+- review status;
+- score;
+- number of blockers;
+- number of warnings;
+- changed files and lines;
+- individual findings;
+- supporting evidence;
+- passed checks;
+- a direct link to the pull request.
 
 ## Technology
 
-- n8n Cloud
-- JavaScript Code nodes
-- GitHub REST API
-- HTTP Request nodes
-- n8n Forms
-- conditional routing
-- HTML result generation
+- n8n Cloud;
+- JavaScript Code nodes;
+- GitHub REST API;
+- HTTP Request nodes;
+- n8n Forms;
+- conditional routing;
+- HTML report generation;
+- Git and GitHub pull request workflows.
+
+## Repository structure
+
+```text
+community-pr-guardian-demo/
+├── README.md
+├── src/
+│   └── example-node.js
+├── tests/
+│   └── example-node.test.js
+├── workflow/
+│   └── community-pr-guardian.json
+└── screenshots/
+    ├── workflow-overview.png
+    ├── ready-for-review.png
+    ├── manual-review.png
+    └── changes-required.png
+```
+
+## Importing the workflow
+
+1. Download [`community-pr-guardian.json`](workflow/community-pr-guardian.json).
+2. Open n8n.
+3. Open the workflow editor.
+4. Select **Import from File**.
+5. Choose the downloaded JSON file.
+6. Review the HTTP Request nodes and form settings.
+7. Run the workflow in test mode before publishing it.
+
+The current version analyses public GitHub pull requests without authentication.
+
+## Using the workflow
+
+1. Open the n8n form.
+2. Enter a public GitHub pull request URL.
+3. Select the contribution type:
+   - New community node
+   - Bug fix / feature
+   - Documentation only
+4. Run the review.
+5. Inspect the generated score, findings, and routing decision.
+6. Open the original pull request through the link included in the report.
 
 ## Limitations
 
@@ -167,25 +285,32 @@ This project is a prototype and not a complete static-analysis or security-scann
 
 Current limitations include:
 
-- heuristic pattern matching may produce false positives or false negatives;
+- heuristic matching may produce false positives or false negatives;
 - only public GitHub pull requests are currently supported;
 - GitHub API requests are currently unauthenticated;
-- some large or binary file patches may not be available;
-- the workflow analyses pull request diffs but does not execute the contributed code;
+- large pull requests may require pagination;
+- binary files and some large patches may not be available through the API;
+- the workflow analyses diffs but does not execute contributed code;
 - dependency vulnerabilities are not currently checked;
-- every final decision still requires human review.
+- repository-specific contribution rules are not yet configurable;
+- final decisions still require human review.
 
 ## Possible next steps
 
 - authenticated GitHub API access;
 - pagination for large pull requests;
 - dependency and package metadata validation;
+- configurable repository-specific review rules;
 - more detailed n8n community-node conventions;
-- reviewer approval before publishing feedback;
-- GitHub comment generation;
-- audit history and evaluation datasets;
-- regression testing against previously reviewed pull requests.
+- human approval before publishing feedback;
+- optional GitHub review comment generation;
+- audit history and persistent review records;
+- evaluation datasets for regression testing;
+- detection of false positives based on reviewer feedback;
+- AI-assisted wording of feedback after deterministic checks are complete.
 
 ## Disclaimer
 
-This project is an educational workflow automation prototype. Its output should not be treated as a professional security assessment or as sufficient evidence that a contribution is safe to merge.
+Community PR Guardian is an educational workflow automation prototype.
+
+Its output should not be treated as a professional security assessment or as sufficient evidence that a contribution is safe to merge.
