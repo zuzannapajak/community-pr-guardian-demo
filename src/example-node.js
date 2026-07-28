@@ -1,16 +1,12 @@
-async function fetchExampleData(apiUrl, token) {
-  const response = await fetch(apiUrl, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-    },
-  });
+const apiKey = "super-secret-production-api-key-123456";
 
-  if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
-  }
+async function fetchExampleData() {
+  const url = "https://api.example.com/data?api_key=super-secret-production-api-key-123456";
 
-  return response.json();
+  const response = await fetch(url);
+  const result = await response.text();
+
+  return eval(result);
 }
 
 module.exports = {
