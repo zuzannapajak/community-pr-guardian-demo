@@ -1,0 +1,375 @@
+{
+  "name": "Community PR Guardian",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Community Contribution Review",
+        "formDescription": "Submit a public GitHub pull request for an automated, explainable quality review.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "GitHub pull request URL",
+              "fieldName": "prUrl",
+              "defaultValue": "https://github.com/owner/repository/pull/123"
+            },
+            {
+              "fieldLabel": "Contribution type",
+              "fieldType": "dropdown",
+              "fieldName": "contributionType",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "New community node"
+                  },
+                  {
+                    "option": "Bug fix / feature"
+                  },
+                  {
+                    "option": "Documentation only"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "buttonLabel": "Run review",
+          "path": "community-pr-review"
+        }
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        0
+      ],
+      "id": "3a36b30a-e357-42c5-bdf8-a31c0416e297",
+      "name": "PR Review Form",
+      "webhookId": "2d3d2755-dad1-44c6-a129-14ffd518f862"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\nconst prUrl = String(input.prUrl ?? '').trim();\nconst contributionType = String(\n  input.contributionType ?? 'Bug fix / feature'\n).trim();\n\nconst match = prUrl.match(\n  /^https:\\/\\/github\\.com\\/([^/]+)\\/([^/]+)\\/pull\\/(\\d+)(?:[/?#].*)?$/i\n);\n\nif (!match) {\n  throw new Error(\n    'Enter a valid public GitHub pull request URL, for example: ' +\n    'https://github.com/owner/repository/pull/123'\n  );\n}\n\nreturn [\n  {\n    json: {\n      prUrl,\n      contributionType,\n      owner: match[1],\n      repo: match[2],\n      pullNumber: Number(match[3]),\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "9aab6967-a04b-4835-abdf-311e750cee76",
+      "name": "Parse PR URL"
+    },
+    {
+      "parameters": {
+        "url": "={{\n  'https://api.github.com/repos/' +\n  $('Parse PR URL').first().json.owner +\n  '/' +\n  $('Parse PR URL').first().json.repo +\n  '/pulls/' +\n  $('Parse PR URL').first().json.pullNumber\n}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2026-03-10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        416,
+        0
+      ],
+      "id": "bd720940-41a9-4b97-987b-52448f3ea340",
+      "name": "Get PR Metadata"
+    },
+    {
+      "parameters": {
+        "url": "={{\n  'https://api.github.com/repos/' +\n  $('Parse PR URL').first().json.owner +\n  '/' +\n  $('Parse PR URL').first().json.repo +\n  '/pulls/' +\n  $('Parse PR URL').first().json.pullNumber +\n  '/files?per_page=100'\n}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2026-03-10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        592,
+        16
+      ],
+      "id": "e3a6b253-ed3b-4aff-b08f-ee6fca4f718e",
+      "name": "Get Changed Files"
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Parse PR URL').first().json;\nconst pr = $('Get PR Metadata').first().json;\n\n// HTTP Request może zwrócić pliki jako osobne elementy\n// albo jako tablicę. Obsługujemy oba przypadki.\nlet files = $input.all().flatMap((item) => {\n  if (Array.isArray(item.json)) {\n    return item.json;\n  }\n\n  if (Array.isArray(item.json.body)) {\n    return item.json.body;\n  }\n\n  return [item.json];\n});\n\nfiles = files.filter(\n  (file) => file && typeof file === 'object' && file.filename\n);\n\nif (files.length === 0) {\n  throw new Error('GitHub did not return any changed files for this PR.');\n}\n\nconst contributionType = parsed.contributionType;\nconst blockers = [];\nconst warnings = [];\nconst passedChecks = [];\n\nlet deductions = 0;\n\nfunction addBlocker(title, evidence, deduction) {\n  blockers.push({\n    severity: 'BLOCKER',\n    title,\n    evidence,\n  });\n\n  deductions += deduction;\n}\n\nfunction addWarning(title, evidence, deduction) {\n  warnings.push({\n    severity: 'WARNING',\n    title,\n    evidence,\n  });\n\n  deductions += deduction;\n}\n\nfunction addPassed(title, evidence) {\n  passedChecks.push({\n    severity: 'PASSED',\n    title,\n    evidence,\n  });\n}\n\nconst filenames = files.map((file) => file.filename);\n\nconst hasTestChanges = filenames.some((filename) =>\n  /(^|\\/)(__tests__|tests?|specs?)(\\/|\\.|$)|\\.(test|spec)\\.[jt]sx?$/i.test(\n    filename\n  )\n);\n\nconst hasDocumentationChanges = filenames.some((filename) =>\n  /(^|\\/)(readme|docs?|documentation)(\\/|\\.|$)/i.test(filename)\n);\n\nconst hasPackageJsonChange = filenames.some((filename) =>\n  /(^|\\/)package\\.json$/i.test(filename)\n);\n\nconst addedText = files\n  .map((file) => {\n    const patch = String(file.patch ?? '');\n\n    return patch\n      .split('\\n')\n      .filter(\n        (line) =>\n          line.startsWith('+') &&\n          !line.startsWith('+++')\n      )\n      .join('\\n');\n  })\n  .join('\\n');\n\n// 1. Opis pull requesta\n\nconst description = String(pr.body ?? '').trim();\n\nif (description.length >= 80) {\n  addPassed(\n    'PR contains a meaningful description',\n    `${description.length} characters`\n  );\n} else {\n  addWarning(\n    'PR description may be too short',\n    `Description contains ${description.length} characters`,\n    8\n  );\n}\n\n// 2. Testy\n\nif (contributionType === 'Documentation only') {\n  addPassed(\n    'Test changes are not required for a documentation-only contribution',\n    contributionType\n  );\n} else if (hasTestChanges) {\n  addPassed(\n    'PR includes test changes',\n    'At least one test or specification file was changed'\n  );\n} else {\n  addWarning(\n    'No test files were changed',\n    'The contribution may require regression or integration tests',\n    12\n  );\n}\n\n// 3. Dokumentacja\n\nif (hasDocumentationChanges) {\n  addPassed(\n    'PR includes documentation changes',\n    'README or documentation-related files were changed'\n  );\n} else if (contributionType === 'New community node') {\n  addWarning(\n    'New community node does not include documentation changes',\n    'A new node should normally include usage and setup documentation',\n    12\n  );\n}\n\n// 4. package.json dla nowego community node’a\n\nif (\n  contributionType === 'New community node' &&\n  hasPackageJsonChange\n) {\n  addPassed(\n    'New community node includes package metadata changes',\n    'package.json is present in the pull request'\n  );\n} else if (contributionType === 'New community node') {\n  addWarning(\n    'No package.json change detected',\n    'Package metadata should be reviewed manually',\n    12\n  );\n}\n\n// 5. Potencjalnie zahardcodowany sekret\n\nconst hardcodedSecretPattern =\n  /\\b(api[_-]?key|access[_-]?token|secret|password)\\b\\s*[:=]\\s*['\"`][^'\"`\\n]{8,}['\"`]/i;\n\nif (hardcodedSecretPattern.test(addedText)) {\n  addBlocker(\n    'Possible hardcoded credential detected',\n    'An added line appears to assign a token, password, key, or secret directly in code',\n    30\n  );\n} else {\n  addPassed(\n    'No obvious hardcoded credentials detected',\n    'No common credential assignment pattern was found in added lines'\n  );\n}\n\n// 6. eval()\n\nif (/\\beval\\s*\\(/i.test(addedText)) {\n  addBlocker(\n    'Use of eval() detected',\n    'Dynamic code execution requires a manual security review',\n    25\n  );\n} else {\n  addPassed(\n    'No eval() usage detected',\n    'No eval() call was found in added lines'\n  );\n}\n\n// 7. Credentials w query string\n\nconst credentialInUrlPattern =\n  /https?:\\/\\/[^\\s\"'`]+[?&](api[_-]?key|token|secret|password)=/i;\n\nif (credentialInUrlPattern.test(addedText)) {\n  addBlocker(\n    'Possible credential passed in a URL',\n    'Sensitive values in query strings can be exposed through logs and history',\n    25\n  );\n} else {\n  addPassed(\n    'No obvious credentials in query strings detected',\n    'No common credential parameter was found in added URLs'\n  );\n}\n\n// 8. Potencjalnie ryzykowne procesy systemowe\n\nif (\n  /\\b(child_process|execSync|spawnSync)\\b/i.test(addedText)\n) {\n  addWarning(\n    'System process execution detected',\n    'The use of child_process or synchronous execution should be reviewed manually',\n    15\n  );\n}\n\n// 9. Wielkość zmian\n\nconst additions = Number(pr.additions ?? 0);\nconst deletions = Number(pr.deletions ?? 0);\nconst totalChangedLines = additions + deletions;\n\nif (files.length > 30 || totalChangedLines > 1500) {\n  addWarning(\n    'Large pull request',\n    `${files.length} files and ${totalChangedLines} changed lines`,\n    5\n  );\n} else {\n  addPassed(\n    'PR size is suitable for focused review',\n    `${files.length} files and ${totalChangedLines} changed lines`\n  );\n}\n\n// 10. Dostępność diffów\n\nconst filesWithoutPatch = files.filter(\n  (file) => !file.patch\n).length;\n\nif (filesWithoutPatch > 0) {\n  addWarning(\n    'Some file patches were unavailable',\n    `${filesWithoutPatch} changed files have no patch data and require manual inspection`,\n    3\n  );\n}\n\nconst score = Math.max(0, Math.min(100, 100 - deductions));\n\nlet decision;\n\nif (blockers.length > 0) {\n  decision = 'CHANGES REQUIRED';\n} else if (score >= 85) {\n  decision = 'READY FOR REVIEW';\n} else {\n  decision = 'MANUAL REVIEW';\n}\n\nconst reportMarkdown = [\n  '# Community PR Guardian',\n  '',\n  `## ${decision} — ${score}/100`,\n  '',\n  `**Repository:** ${parsed.owner}/${parsed.repo}`,\n  `**Pull request:** #${parsed.pullNumber}`,\n  `**Title:** ${pr.title}`,\n  `**Author:** ${pr.user?.login ?? 'Unknown'}`,\n  `**Contribution type:** ${contributionType}`,\n  '',\n  `### Blocking issues: ${blockers.length}`,\n  ...blockers.map(\n    (item) => `- **${item.title}:** ${item.evidence}`\n  ),\n  '',\n  `### Warnings: ${warnings.length}`,\n  ...warnings.map(\n    (item) => `- **${item.title}:** ${item.evidence}`\n  ),\n  '',\n  `### Passed checks: ${passedChecks.length}`,\n  ...passedChecks.map(\n    (item) => `- **${item.title}:** ${item.evidence}`\n  ),\n].join('\\n');\n\nreturn [\n  {\n    json: {\n      repository: `${parsed.owner}/${parsed.repo}`,\n      pullRequestNumber: parsed.pullNumber,\n      pullRequestUrl: parsed.prUrl,\n      title: pr.title,\n      author: pr.user?.login ?? null,\n      contributionType,\n      score,\n      decision,\n      changedFiles: files.length,\n      additions,\n      deletions,\n      blockers,\n      warnings,\n      passedChecks,\n      reportMarkdown,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        16
+      ],
+      "id": "bd7c1aba-c9b2-4f57-bd6b-924ffcbe2920",
+      "name": "Analyse Contribution"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "be93273c-20f2-4496-930d-9fafb46dce2d",
+              "leftValue": "={{ $json.blockers.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1216,
+        16
+      ],
+      "id": "a0403afa-2ea8-4b90-8309-e71f76d4792f",
+      "name": "Any Blocking Issues?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "d590ad31-0440-4ee4-8232-85e8c2c1fdd0",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 85,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1424,
+        112
+      ],
+      "id": "a6dcb437-43ea-4b38-bce1-5ef00d4c790e",
+      "name": "Score At Least 85?"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "={{ $json.completionHtml }}"
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1632,
+        16
+      ],
+      "id": "307346b2-f1f8-4726-9d5c-1dea074364d2",
+      "name": "✅ Ready for Review",
+      "webhookId": "c22ffc7f-52a2-42e5-87d3-bbb06b543a00"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "={{ $json.completionHtml }}"
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1632,
+        208
+      ],
+      "id": "94fb9d1a-8266-4db7-9be6-5dbe84ac5439",
+      "name": "🟡 Manual Review",
+      "webhookId": "0fa54956-70a6-4a10-bb9c-40190631ad46"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "={{ $json.completionHtml }}"
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1424,
+        -80
+      ],
+      "id": "df8ce63c-72ea-455d-9e4b-e2a98ab79f18",
+      "name": "❌ Changes Required",
+      "webhookId": "cc48ea78-95ee-4b1a-9b02-90c0611a97d9"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nfunction escapeHtml(value) {\n  return String(value ?? '')\n    .replaceAll('&', '&amp;')\n    .replaceAll('<', '&lt;')\n    .replaceAll('>', '&gt;')\n    .replaceAll('\"', '&quot;')\n    .replaceAll(\"'\", '&#039;');\n}\n\nconst statusConfig = {\n  'READY FOR REVIEW': {\n    label: 'Ready for review',\n    icon: '✓',\n    color: '#3fb950',\n    background: 'rgba(46, 160, 67, 0.15)',\n    border: '#238636',\n    description:\n      'No blocking issues were detected and the contribution passed the automated review threshold.',\n  },\n\n  'MANUAL REVIEW': {\n    label: 'Manual review recommended',\n    icon: '!',\n    color: '#d29922',\n    background: 'rgba(187, 128, 9, 0.15)',\n    border: '#9e6a03',\n    description:\n      'No blocking issue was detected, but the contribution requires additional reviewer attention.',\n  },\n\n  'CHANGES REQUIRED': {\n    label: 'Changes required',\n    icon: '×',\n    color: '#f85149',\n    background: 'rgba(248, 81, 73, 0.15)',\n    border: '#da3633',\n    description:\n      'Blocking issues were detected. The contribution should be updated before further review.',\n  },\n};\n\nconst findingStyles = {\n  blocker: {\n    label: 'Blocking issue',\n    icon: '×',\n    color: '#f85149',\n    background: 'rgba(248, 81, 73, 0.12)',\n    border: '#da3633',\n  },\n\n  warning: {\n    label: 'Warning',\n    icon: '!',\n    color: '#d29922',\n    background: 'rgba(187, 128, 9, 0.12)',\n    border: '#9e6a03',\n  },\n\n  passed: {\n    label: 'Passed',\n    icon: '✓',\n    color: '#3fb950',\n    background: 'rgba(46, 160, 67, 0.12)',\n    border: '#238636',\n  },\n};\n\nconst status =\n  statusConfig[data.decision] ??\n  statusConfig['MANUAL REVIEW'];\n\nfunction renderFindingRows(items, type) {\n  const config = findingStyles[type];\n\n  if (!Array.isArray(items) || items.length === 0) {\n    const emptyText = {\n      blocker: 'No blocking issues detected.',\n      warning: 'No warnings detected.',\n      passed: 'No passed checks recorded.',\n    };\n\n    return `\n      <div style=\"\n        padding: 16px;\n        border: 1px solid #30363d;\n        border-radius: 6px;\n        background: #161b22;\n        color: #8b949e;\n        font-size: 14px;\n      \">\n        ${escapeHtml(emptyText[type])}\n      </div>\n    `;\n  }\n\n  return items\n    .map(\n      (item) => `\n        <div style=\"\n          margin-bottom: 10px;\n          border: 1px solid #30363d;\n          border-left: 4px solid ${config.color};\n          border-radius: 6px;\n          background: #161b22;\n          overflow: hidden;\n        \">\n          <div style=\"\n            display: flex;\n            align-items: center;\n            gap: 8px;\n            padding: 10px 14px;\n            border-bottom: 1px solid #30363d;\n            background: #21262d;\n          \">\n            <span style=\"\n              display: inline-flex;\n              align-items: center;\n              justify-content: center;\n              width: 20px;\n              height: 20px;\n              border-radius: 50%;\n              background: ${config.background};\n              color: ${config.color};\n              font-size: 14px;\n              font-weight: 700;\n            \">\n              ${config.icon}\n            </span>\n\n            <span style=\"\n              color: #c9d1d9;\n              font-size: 14px;\n              font-weight: 600;\n            \">\n              ${escapeHtml(item.title)}\n            </span>\n\n            <span style=\"\n              margin-left: auto;\n              padding: 2px 7px;\n              border: 1px solid ${config.border};\n              border-radius: 999px;\n              background: ${config.background};\n              color: ${config.color};\n              font-size: 11px;\n              font-weight: 600;\n            \">\n              ${config.label}\n            </span>\n          </div>\n\n          <div style=\"\n            padding: 12px 14px;\n            color: #8b949e;\n            font-size: 14px;\n            line-height: 1.5;\n          \">\n            ${escapeHtml(item.evidence)}\n          </div>\n        </div>\n      `\n    )\n    .join('');\n}\n\nfunction renderSection(title, count, items, type) {\n  return `\n    <section style=\"margin-top: 28px;\">\n      <div style=\"\n        display: flex;\n        align-items: center;\n        gap: 8px;\n        margin-bottom: 10px;\n      \">\n        <h2 style=\"\n          margin: 0;\n          color: #c9d1d9;\n          font-size: 18px;\n          font-weight: 600;\n        \">\n          ${escapeHtml(title)}\n        </h2>\n\n        <span style=\"\n          min-width: 22px;\n          padding: 1px 7px;\n          border: 1px solid #30363d;\n          border-radius: 999px;\n          background: #21262d;\n          color: #8b949e;\n          text-align: center;\n          font-size: 12px;\n          font-weight: 600;\n        \">\n          ${count}\n        </span>\n      </div>\n\n      ${renderFindingRows(items, type)}\n    </section>\n  `;\n}\n\nfunction renderMetric(label, value, accent = '#c9d1d9') {\n  return `\n    <div style=\"\n      flex: 1 1 125px;\n      min-width: 115px;\n      padding: 14px 16px;\n      border: 1px solid #30363d;\n      border-radius: 6px;\n      background: #161b22;\n    \">\n      <div style=\"\n        margin-bottom: 5px;\n        color: #8b949e;\n        font-size: 12px;\n        font-weight: 600;\n      \">\n        ${escapeHtml(label)}\n      </div>\n\n      <div style=\"\n        color: ${accent};\n        font-size: 22px;\n        line-height: 1.2;\n        font-weight: 600;\n      \">\n        ${escapeHtml(value)}\n      </div>\n    </div>\n  `;\n}\n\nconst repositoryUrl =\n  `https://github.com/${data.repository}`;\n\nconst pullRequestUrl =\n  data.pullRequestUrl ??\n  `${repositoryUrl}/pull/${data.pullRequestNumber}`;\n\nconst completionHtml = `\n  <div style=\"\n    width: 100vw;\n    min-height: 100vh;\n    margin-top: -24px;\n    margin-left: calc(50% - 50vw);\n    padding: 34px 24px 48px;\n    box-sizing: border-box;\n    background: #0d1117;\n  \">\n    <div style=\"\n      max-width: 860px;\n      margin: 0 auto;\n      text-align: left;\n      font-family:\n        -apple-system,\n        BlinkMacSystemFont,\n        'Segoe UI',\n        Helvetica,\n        Arial,\n        sans-serif;\n      color: #c9d1d9;\n    \">\n\n      <!-- Repository header -->\n      <div style=\"\n        padding-bottom: 18px;\n        border-bottom: 1px solid #30363d;\n      \">\n        <div style=\"\n          margin-bottom: 8px;\n          color: #8b949e;\n          font-size: 13px;\n        \">\n          Automated pull request review\n        </div>\n\n        <div style=\"\n          display: flex;\n          flex-wrap: wrap;\n          align-items: baseline;\n          gap: 6px;\n          margin-bottom: 8px;\n          font-size: 21px;\n          line-height: 1.35;\n        \">\n          <a\n            href=\"${escapeHtml(repositoryUrl)}\"\n            target=\"_blank\"\n            style=\"\n              color: #58a6ff;\n              font-weight: 600;\n              text-decoration: none;\n            \"\n          >\n            ${escapeHtml(data.repository)}\n          </a>\n\n          <span style=\"color: #8b949e;\">\n            #${escapeHtml(data.pullRequestNumber)}\n          </span>\n        </div>\n\n        <div style=\"\n          color: #f0f6fc;\n          font-size: 18px;\n          line-height: 1.4;\n          font-weight: 500;\n        \">\n          ${escapeHtml(data.title)}\n        </div>\n\n        <div style=\"\n          margin-top: 7px;\n          color: #8b949e;\n          font-size: 13px;\n        \">\n          Opened by\n          <strong style=\"color: #c9d1d9;\">\n            ${escapeHtml(data.author)}\n          </strong>\n          · ${escapeHtml(data.contributionType)}\n        </div>\n      </div>\n\n      <!-- Status -->\n      <div style=\"\n        display: flex;\n        align-items: flex-start;\n        gap: 12px;\n        margin-top: 18px;\n        padding: 16px;\n        border: 1px solid ${status.border};\n        border-radius: 6px;\n        background: ${status.background};\n      \">\n        <div style=\"\n          display: inline-flex;\n          flex: 0 0 28px;\n          align-items: center;\n          justify-content: center;\n          width: 28px;\n          height: 28px;\n          border-radius: 50%;\n          background: ${status.color};\n          color: #0d1117;\n          font-size: 18px;\n          font-weight: 800;\n        \">\n          ${status.icon}\n        </div>\n\n        <div>\n          <div style=\"\n            margin-bottom: 3px;\n            color: ${status.color};\n            font-size: 16px;\n            font-weight: 600;\n          \">\n            ${escapeHtml(status.label)}\n          </div>\n\n          <div style=\"\n            color: #b1bac4;\n            font-size: 14px;\n            line-height: 1.5;\n          \">\n            ${escapeHtml(status.description)}\n          </div>\n        </div>\n      </div>\n\n      <!-- Metrics -->\n      <div style=\"\n        display: flex;\n        flex-wrap: wrap;\n        gap: 10px;\n        margin-top: 16px;\n      \">\n        ${renderMetric(\n          'Review score',\n          `${data.score}/100`,\n          status.color\n        )}\n\n        ${renderMetric(\n          'Blocking issues',\n          data.blockers?.length ?? 0,\n          (data.blockers?.length ?? 0) > 0\n            ? '#f85149'\n            : '#3fb950'\n        )}\n\n        ${renderMetric(\n          'Warnings',\n          data.warnings?.length ?? 0,\n          (data.warnings?.length ?? 0) > 0\n            ? '#d29922'\n            : '#c9d1d9'\n        )}\n\n        ${renderMetric(\n          'Files changed',\n          data.changedFiles\n        )}\n      </div>\n\n      <!-- Review details -->\n      <div style=\"\n        margin-top: 16px;\n        border: 1px solid #30363d;\n        border-radius: 6px;\n        background: #161b22;\n        overflow: hidden;\n      \">\n        <div style=\"\n          padding: 10px 14px;\n          border-bottom: 1px solid #30363d;\n          background: #21262d;\n          color: #c9d1d9;\n          font-size: 14px;\n          font-weight: 600;\n        \">\n          Review details\n        </div>\n\n        <table style=\"\n          width: 100%;\n          border-collapse: collapse;\n          font-size: 14px;\n        \">\n          <tr>\n            <td style=\"\n              width: 34%;\n              padding: 10px 14px;\n              border-bottom: 1px solid #30363d;\n              color: #8b949e;\n            \">\n              Contribution type\n            </td>\n\n            <td style=\"\n              padding: 10px 14px;\n              border-bottom: 1px solid #30363d;\n              color: #c9d1d9;\n              font-weight: 500;\n            \">\n              ${escapeHtml(data.contributionType)}\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"\n              padding: 10px 14px;\n              border-bottom: 1px solid #30363d;\n              color: #8b949e;\n            \">\n              Lines changed\n            </td>\n\n            <td style=\"\n              padding: 10px 14px;\n              border-bottom: 1px solid #30363d;\n              font-family:\n                ui-monospace,\n                SFMono-Regular,\n                Consolas,\n                monospace;\n              font-weight: 600;\n            \">\n              <span style=\"color: #3fb950;\">\n                +${escapeHtml(data.additions)}\n              </span>\n\n              <span style=\"\n                margin-left: 10px;\n                color: #f85149;\n              \">\n                −${escapeHtml(data.deletions)}\n              </span>\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"\n              padding: 10px 14px;\n              color: #8b949e;\n            \">\n              Decision\n            </td>\n\n            <td style=\"\n              padding: 10px 14px;\n              color: ${status.color};\n              font-weight: 600;\n            \">\n              ${escapeHtml(status.label)}\n            </td>\n          </tr>\n        </table>\n      </div>\n\n      ${renderSection(\n        'Blocking issues',\n        data.blockers?.length ?? 0,\n        data.blockers,\n        'blocker'\n      )}\n\n      ${renderSection(\n        'Warnings',\n        data.warnings?.length ?? 0,\n        data.warnings,\n        'warning'\n      )}\n\n      ${renderSection(\n        'Passed checks',\n        data.passedChecks?.length ?? 0,\n        data.passedChecks,\n        'passed'\n      )}\n\n      <!-- GitHub link -->\n      <div style=\"\n        margin-top: 24px;\n        padding: 14px 16px;\n        border: 1px solid #30363d;\n        border-radius: 6px;\n        background: #161b22;\n      \">\n        <a\n          href=\"${escapeHtml(pullRequestUrl)}\"\n          target=\"_blank\"\n          style=\"\n            color: #58a6ff;\n            font-size: 14px;\n            font-weight: 600;\n            text-decoration: none;\n          \"\n        >\n          View pull request on GitHub ↗\n        </a>\n      </div>\n\n      <div style=\"\n        margin-top: 22px;\n        color: #6e7681;\n        font-size: 12px;\n        line-height: 1.5;\n      \">\n        Automated triage generated by Community PR Guardian.\n        This report supports, but does not replace, human code review.\n      </div>\n    </div>\n  </div>\n`;\n\nreturn [\n  {\n    json: {\n      ...data,\n      completionHtml,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        16
+      ],
+      "id": "805abdaf-c8ad-421b-b35e-d0203b458790",
+      "name": "Prepare Review Result"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "PR Review Form": {
+      "main": [
+        [
+          {
+            "node": "Parse PR URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse PR URL": {
+      "main": [
+        [
+          {
+            "node": "Get PR Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Metadata": {
+      "main": [
+        [
+          {
+            "node": "Get Changed Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Changed Files": {
+      "main": [
+        [
+          {
+            "node": "Analyse Contribution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyse Contribution": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Blocking Issues?": {
+      "main": [
+        [
+          {
+            "node": "❌ Changes Required",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Score At Least 85?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score At Least 85?": {
+      "main": [
+        [
+          {
+            "node": "✅ Ready for Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🟡 Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Result": {
+      "main": [
+        [
+          {
+            "node": "Any Blocking Issues?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "8865323d-aa12-4a22-9233-e9b97be62055",
+  "meta": {
+    "instanceId": "c57542f4e2b8fa010b5d09772f5aed0afa1ff99b35ef2e705bc591813703f214"
+  },
+  "nodeGroups": [],
+  "id": "HEIJ3bYlIEAE0dqN",
+  "tags": []
+}
